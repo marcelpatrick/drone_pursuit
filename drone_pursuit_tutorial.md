@@ -2,6 +2,10 @@
 
 # Intro
 
+```
+py -3.11 -c "import onnxruntime as ort, numpy as np, time; s=ort.InferenceSession('drone_detector.onnx', providers=['CPUExecutionProvider']); i=s.get_inputs()[0]; x=np.random.rand(1,3,480,640).astype(np.float32); [s.run(None,{i.name:x}) for _ in range(5)]; t=time.time(); [s.run(None,{i.name:x}) for _ in range(50)]; print(round((time.time()-t)/50*1000), 'ms per picture')"
+```
+
 <details>
 <summary> Expand intro </summary>
 
