@@ -9,17 +9,24 @@ drone.connect()
 if drone.get_battery() < 30:
     raise SystemExit("charge before flying")
 
-landed = False
+cut = False                            # becomes True if you cut the motors
 
 
 def watch_for_stop():
-    if input(">>> x + ENTER = cut motors <<<\n").strip().lower() == "x" and not landed:
+    global cut
+    if input(">>> x + ENTER = cut motors <<<\n").strip().lower() == "x":
+        cut = True
         drone.emergency()
 
 
 threading.Thread(target=watch_for_stop, daemon=True).start()
 drone.takeoff()
-time.sleep(5)
-drone.land()
-landed = True
-print("landed")
+for _ in range(50):                    # hover 5 s, checking every 0.1 s for an emergency stop
+    if cut:
+        break
+    time.sleep(0.1)
+if cut:
+    print("motors cut — no landing needed")
+else:
+    drone.land()
+    print("landed")
