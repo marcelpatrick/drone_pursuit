@@ -1236,43 +1236,181 @@ Expected last line: `Response wifi TELLO-XXXXXX YourPassword123: 'OK,drone will 
 
 **7 — End the session.** Switch the drone off, reconnect to your normal network, and switch the firewall rules off (Step 2, point 4).
 
-### Step 4 — Fly under program control
+### Step 4 — First flight, emergency stop, and which way the drone counts its angles
 
-> **Environment:** `env_drone`
+> **Environment:** `env_drone` (Anaconda Prompt) — 🔌 **drone flies** for A and B, guards on; on a table for C. Firewall rules switched on (Step 2, point 4).
+
+Before any policy flies the drone, this step answers three questions. **Can the laptop fly it?** A short takeoff, hover and landing proves commands reach the drone and the propellers are mounted correctly. **Can you always stop it?** You practise the emergency stop once, safely over a blanket. **Does the drone count tilt and turning the same way as the simulator?** The policy learned "nose down", "right side down" and "turn right" in Isaac Lab's directions (3.1 Part C); the Tello may count them with opposite signs. Recording them now lets the flight script in Chapter 7 translate, so the policy never steers the wrong way.
+
+**Prepare the room.** An empty space of at least 2 × 2 m, nobody else in it, no pets; a rug or a grid of tape strips on the floor in good light (the drone holds its position by filming the floor); a folded blanket in the middle. Charge the battery fully. Place the drone on the blanket, camera end (front) pointing away from you, and switch it on there (Step 3, point 2).
+
+**Start the session:** switch the firewall rules on (Step 2, point 4), join `TELLO-XXXXXX`, then in Anaconda Prompt:
+
+```bat
+conda activate env_drone
+cd C:\projects\drone_pursuit\drone_pursuit\scripts\tello
+```
+
+**A — First flight.**
+
+*File to CREATE (new, empty file):* `C:\projects\drone_pursuit\drone_pursuit\scripts\tello\takeoff_test.py`
 
 ```python
-# takeoff_test.py
-import time
+# ── FILE: C:\projects\drone_pursuit\drone_pursuit\scripts\tello\takeoff_test.py
+# ── NEW file — the whole content. Environment: env_drone. 🔌 The drone FLIES: guards on, clear space.
+# Takes off, hovers 5 s, lands. Type x + ENTER at any moment to test the emergency stop (motors cut).
+import threading, time
 from djitellopy import Tello
+
 drone = Tello()
 drone.connect()
 if drone.get_battery() < 30:
     raise SystemExit("charge before flying")
+
+cut = False                            # becomes True if you cut the motors
+
+
+def watch_for_stop():
+    global cut
+    if input(">>> x + ENTER = cut motors <<<\n").strip().lower() == "x":
+        cut = True
+        drone.emergency()
+
+
+threading.Thread(target=watch_for_stop, daemon=True).start()
 drone.takeoff()
-time.sleep(5)
-drone.land()
+for _ in range(50):                    # hover 5 s, checking every 0.1 s for an emergency stop
+    if cut:
+        break
+    time.sleep(0.1)
+if cut:
+    print("motors cut — no landing needed")
+else:
+    drone.land()
+    print("landed")
 ```
 
-**The drone already has an emergency stop** — `drone.emergency()` cuts the motors immediately. Test it once, at low altitude over something soft. You will not write your own; Chapter 7 only adds a keyboard trigger for this existing one. There is also a passive safety net: if the drone receives no command for 15 seconds it lands itself, so a crashed script does not produce a runaway drone.
+```bat
+python takeoff_test.py
+```
 
-### Step 4 — MEASUREMENT 1: what telemetry can it report?
+The drone rises to about 1 m, hovers five seconds and lands. Type nothing. Expected output ends with:
 
-> **Environment:** `env_drone`
+```
+[INFO] tello.py - 462 - Response takeoff: 'ok'
+[INFO] tello.py - 462 - Response land: 'ok'
+landed
+```
 
-Prints what the drone can tell you about itself. Two findings shape Chapter 3: speeds arrive in centimetres per second, and rotation rates are not available at all — so they cannot be observations.
+If it tips over or spins as it takes off, a propeller sits on the wrong arm: switch it off and compare each propeller with the diagram in the paper manual.
+
+**B — Emergency stop.** Put the drone back on the blanket, facing the same way, and run `python takeoff_test.py` again. While it hovers, click inside the Anaconda Prompt window, type `x` and press Enter. The motors stop at once and the drone drops onto the blanket; the script prints `motors cut — no landing needed`. This is the drone's own built-in stop (`drone.emergency()`); the script only gives it a keyboard key. Use it only when a flight is about to hit someone or something: for anything else, landing is gentler. There is also a passive safety net: if the drone receives no command for 15 seconds, it lands by itself, so a crashed script does not leave it flying.
+
+**C — Which way the angles count.** You tilt and turn the drone by hand; the script reads the drone's own angle readings each time and saves which way each one counts.
+
+*File to CREATE (new, empty file):* `C:\projects\drone_pursuit\drone_pursuit\scripts\tello\check_attitude.py`
 
 ```python
-print("speed x/y/z :", drone.get_speed_x(), drone.get_speed_y(), drone.get_speed_z())
-print("attitude    :", drone.get_roll(), drone.get_pitch(), drone.get_yaw())
+# ── FILE: C:\projects\drone_pursuit\drone_pursuit\scripts\tello\check_attitude.py
+# ── NEW file — the whole content, nothing to insert into.
+# ── Environment: env_drone · Tello powered on, sitting on a table, propellers can stay on (nothing spins)
+# ── Writes: C:\projects\drone_pursuit\drone_pursuit\data\tello\calibration.json  (keys: pitch_sign, roll_sign, yaw_right_sign)
+#
+# You tilt and turn the drone by hand, four times. The script reads the drone's own angle
+# readings each time and works out which way each one counts, so fly_real.py (7.2) can turn
+# them into the "which way is down" numbers the policy was trained on (3.1 Part C).
+
+import json, time
+from pathlib import Path
+import numpy as np
+from djitellopy import Tello
+
+CALIB = Path(__file__).resolve().parents[2] / "data" / "tello" / "calibration.json"
+
+
+def read_angles(drone, seconds=1.0):
+    """Average roll, pitch, yaw over one second, so a shaky hand does not matter."""
+    rows = []
+    t_end = time.time() + seconds
+    while time.time() < t_end:
+        rows.append([drone.get_roll(), drone.get_pitch(), drone.get_yaw()])
+        time.sleep(0.05)
+    return np.mean(np.array(rows, dtype=float), axis=0)
+
+
+def wrap180(deg):
+    return (deg + 180.0) % 360.0 - 180.0
+
+
+drone = Tello()
+drone.connect()
+print(f"battery: {drone.get_battery()} %\n")
+
+input("1/4  Put the drone FLAT on the table, nose pointing away from you. ENTER when still ...")
+level = read_angles(drone)
+print(f"     roll {level[0]:+.0f}   pitch {level[1]:+.0f}   yaw {level[2]:+.0f}  (degrees)\n")
+
+input("2/4  Lift the BACK so the NOSE points DOWN about 20-30 degrees. Hold it. ENTER ...")
+nose_down = read_angles(drone)
+d_pitch = nose_down[1] - level[1]
+print(f"     pitch changed by {d_pitch:+.0f} degrees\n")
+
+input("3/4  Put it flat, then lift the LEFT side so the RIGHT side points DOWN 20-30 degrees. Hold. ENTER ...")
+right_down = read_angles(drone)
+d_roll = right_down[0] - level[0]
+print(f"     roll changed by {d_roll:+.0f} degrees\n")
+
+input("4/4  Put it flat again, then TURN it on the table to ITS RIGHT (clockwise seen from above) by about 90 degrees. ENTER ...")
+turned = read_angles(drone)
+d_yaw = wrap180(turned[2] - level[2])
+print(f"     yaw changed by {d_yaw:+.0f} degrees\n")
+
+problems = [name for name, d in (("pitch", d_pitch), ("roll", d_roll), ("yaw", d_yaw)) if abs(d) < 8]
+if problems:
+    raise SystemExit(f"Too small a change in: {', '.join(problems)}. Repeat with bigger, steadier movements.")
+
+result = {
+    "pitch_sign": int(np.sign(d_pitch)),       # +1: pitch reading grows when the nose goes DOWN
+    "roll_sign": int(np.sign(d_roll)),         # +1: roll reading grows when the RIGHT side goes DOWN
+    "yaw_right_sign": int(np.sign(d_yaw)),     # +1: yaw reading grows when the drone turns to its RIGHT
+}
+CALIB.parent.mkdir(parents=True, exist_ok=True)
+calib = json.loads(CALIB.read_text()) if CALIB.exists() else {}
+calib.update(result)
+CALIB.write_text(json.dumps(calib, indent=2))
+print("saved:", result, "→", CALIB)
 ```
 
-Two findings, both of which shape Chapter 3:
+Put the drone on a table, motors off, and run:
 
-**Speeds are in centimetres per second.** Your simulation works in metres. This is a natural place to introduce a factor-of-100 error.
+```bat
+python check_attitude.py
+```
 
-**There are no angular rates.** You get attitude *angles* — roll, pitch, yaw — but not how fast they are changing. So the policy cannot be given rotation rates, because at flight time nothing could supply them. Chapter 3.1 therefore leaves them out of the observation list entirely, rather than training on a number the drone cannot report.
+Follow its four prompts, holding the drone still before each Enter. Example output (yours may differ in sign):
 
-That is the whole reason this subchapter comes before Chapter 3.
+```
+1/4  Put the drone FLAT on the table, nose pointing away from you. ENTER when still ...
+     roll +0   pitch +0   yaw -8  (degrees)
+2/4  Lift the BACK so the NOSE points DOWN about 20-30 degrees. Hold it. ENTER ...
+     pitch changed by -17 degrees
+3/4  Put it flat, then lift the LEFT side so the RIGHT side points DOWN 20-30 degrees. Hold. ENTER ...
+     roll changed by +27 degrees
+4/4  Put it flat again, then TURN it on the table to ITS RIGHT (clockwise seen from above) by about 90 degrees. ENTER ...
+     yaw changed by +89 degrees
+saved: {'pitch_sign': -1, 'roll_sign': 1, 'yaw_right_sign': 1} → C:\projects\drone_pursuit\drone_pursuit\data\tello\calibration.json
+```
+
+Here `pitch_sign: -1` means this Tello's pitch reading goes **down** when the nose goes down. `calibration.json` is a new file the 1.4 scripts keep adding measurements to; the flight script in Chapter 7 reads it. "Too small a change" means a tilt under 8°: repeat with bigger, steadier movements.
+
+**What this confirms about the drone's telemetry:** it reports its tilt angles (roll, pitch) and heading (yaw), but **not how fast it is rotating**. That is why the policy's 17 inputs (3.1 Part C) include tilt but leave rotation rates out: nothing could supply them in flight.
+
+**End the session:** switch the drone off, reconnect to your normal network, and switch the firewall rules off (Step 2, point 4).
+
+> ✅ **Checkpoint 1.4 Step 4**
+> 1. The drone took off, hovered and landed under program control
+> 2. The emergency stop (`x` + Enter) cut the motors
+> 3. `data\tello\calibration.json` contains `pitch_sign`, `roll_sign` and `yaw_right_sign`
 
 ### Step 5 — MEASUREMENT 2: how late is the video?
 
