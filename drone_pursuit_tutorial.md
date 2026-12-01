@@ -1078,72 +1078,167 @@ We only need 5 iterations — success = it runs without a rendering/VRAM error. 
 <details>
      <summary>Expand</summary>
 
-### Step 1 — Install the SDK
+### Step 1 — Install the SDK and create the hardware folders
 
 > **Environment:** `env_drone`
 
-Installs `djitellopy`, the Python library that speaks the Tello's command protocol, and OpenCV for its video. Every remaining step in 1.4 uses it, and Chapter 7.2's flight script imports the same two packages.
+Installs `djitellopy`, the Python library that speaks the Tello's command protocol, and creates two folders: `scripts\tello\` for the hardware scripts of this subchapter, and `data\tello\` for the measurements they save. Every later step of 1.4, and the flight script in Chapter 7, uses both.
 
 *Run from:* `any folder`
 ```bat
 conda activate env_drone
-pip install -c C:\projects\drone_pursuit\constraints.txt djitellopy "opencv-python<4.12"
-python -c "import numpy, cv2; print(numpy.__version__, cv2.__version__)"
+pip install -c C:\projects\drone_pursuit\constraints.txt djitellopy==2.5.0 "opencv-python<4.12"
+python -c "import numpy, cv2, djitellopy; print(numpy.__version__, cv2.__version__)"
+mkdir C:\projects\drone_pursuit\drone_pursuit\scripts\tello
+mkdir C:\projects\drone_pursuit\drone_pursuit\data\tello
 ```
 
-The last line must print a NumPy version starting with `1.` and an OpenCV version of 4.11 or older.
+The check must print a NumPy version starting with `1.` and an OpenCV version of 4.11 or older, for example `1.26.4 4.11.0`. "Requirement already satisfied" lines are fine.
 
-**Why OpenCV is pinned below 4.12.** OpenCV 4.12 and later require NumPy 2, and Isaac Sim 5.1 only works with NumPy 1.x. The `numpy<2` rule in `constraints.txt` (1.0 Step 5) already blocks the upgrade; the explicit `<4.12` makes pip choose a compatible OpenCV directly, instead of stopping with a conflict error. If the check prints a NumPy 2.x version, follow Chapter 4.1, *Troubleshooting 1*, before continuing.
+**Why OpenCV is pinned below 4.12.** OpenCV 4.12 and later require NumPy 2, and Isaac Sim 5.1 only works with NumPy 1.x. If the check prints a NumPy 2.x version, follow Chapter 4.1, *Troubleshooting 1*.
 
-**If you have never used a hardware SDK:** it is an ordinary Python library. `djitellopy` wraps the drone's wire protocol so that `drone.takeoff()` sends the text `takeoff` as a UDP packet to `192.168.10.1:8889` and waits for `ok`. Without it you would write that socket code yourself. Three kinds of call are all you need:
+**Why `djitellopy` is pinned to 2.5.0.** Version 2.5 decodes the video with a different library than earlier versions and, as a side effect, delivers pictures in **RGB** colour order, while OpenCV windows and video files expect **BGR**. Every script in this tutorial is written for 2.5; another version could silently swap red and blue in what the detector sees.
+
+**If you have never used a hardware SDK:** it is an ordinary Python library. `drone.takeoff()` sends the text `takeoff` to the drone over Wi-Fi and waits for `ok`. Three kinds of call are all you need:
 
 | Kind | Examples | Purpose |
 |---|---|---|
-| **Ask** | `get_battery()`, `get_speed_x()`, `get_roll()` | Read telemetry the drone reports about itself |
-| **Command** | `takeoff()`, `land()`, `send_rc_control(a,b,c,d)`, `emergency()` | Tell it to act |
+| **Ask** | `get_battery()`, `get_speed_x()`, `get_roll()` | Read numbers the drone reports about itself (its **telemetry**) |
+| **Command** | `takeoff()`, `land()`, `send_rc_control(lr, fb, ud, yaw)`, `emergency()` | Tell it to act. `send_rc_control` sends four stick values from −100 to 100: left/right, forward/back, up/down, turn |
 | **Stream** | `streamon()`, `get_frame_read()` | Start and read the video |
 
-### Step 2 — Close the drone's network before connecting your laptop
+### Step 2 — Prepare Windows: firewall, two drone ports, and safe network habits
 
-> **Environment:** `env_drone`
+> **Environment:** an **administrator** Command Prompt (Start → type `cmd` → right-click **Command Prompt** → **Run as administrator**), plus `env_drone` for one check.
 
-Sets a password on the drone's WiFi and hardens how your laptop joins it. By default that network is open and its command port accepts flight commands from anything on it, so this happens before your laptop connects at all.
+To fly, your laptop joins a Wi-Fi network created by the drone, and the drone sends two things back: telemetry (battery, speeds, tilt) and video. Windows Firewall blocks both by default. This step opens exactly what the drone needs, only for this project's Python and only from the drone, and keeps everything else closed. It is done once, before the laptop first connects.
 
-The Tello broadcasts a WiFi access point with **no password**, and its command port accepts flight commands from anything on that network. Your laptop then joins that open network.
+**1 — Check the firewall is on.** Start → **Windows Security** → **Firewall & network protection**. Domain, Private and Public network must each say **"Firewall is on"**.
 
-**Set a password first.** The SDK has a command for it:
+**2 — Find the path of `env_drone`'s Python.** In Anaconda Prompt:
 
-```python
-from djitellopy import Tello
-drone = Tello()
-drone.connect()
-drone.send_control_command("wifi drone_pursuit_net ChooseAStrongPasswordHere")
-# the drone reboots its access point — rejoin with the new name and password
+```bat
+conda activate env_drone
+python -c "import sys; print(sys.executable)"
 ```
 
-⚠️ Write the password down; recovery means a factory reset.
+It prints a path such as `C:\Users\[YOUR_USER]\miniconda3\envs\env_drone\python.exe`. Use it in the next commands.
 
-**Then three more things, in order of value:**
+**3 — Open the two drone ports.** In the administrator Command Prompt, with your own path after `program=`:
 
-- **Set the network profile to Public on Windows** when prompted, which disables file and printer sharing. Check afterwards under Settings → Network & Internet → WiFi. Confirm Defender Firewall is on for public networks.
-- **Stay on one network adapter.** A second USB adapter lets you keep internet while flying, but puts your laptop on the drone's network and your home network simultaneously, bridging them. With one adapter, flying and internet are mutually exclusive — and that enforced isolation is the strongest protection available here. Buy the adapter for convenience if you want; not for security.
-- **For a second-hand unit:** factory-reset it and update the firmware through the official phone app *before* connecting your laptop at all. That replaces whatever the previous owner left on it.
-
-### Step 3 — Prove the link, then fly under program control
-
-> **Environment:** `env_drone`
-
-Two short scripts: one that only reads the battery, one that takes off and lands. They confirm your laptop can both query and command the drone — the foundation everything in Chapter 7 is built on.
-
-```python
-# hello_drone.py — nothing spins
-from djitellopy import Tello
-drone = Tello()
-drone.connect()
-print(f"battery: {drone.get_battery()} %")
+```bat
+netsh advfirewall firewall add rule name="Tello telemetry" dir=in action=allow protocol=UDP localport=8890 remoteip=192.168.10.1 program="C:\Users\[YOUR_USER]\miniconda3\envs\env_drone\python.exe"
+netsh advfirewall firewall add rule name="Tello video" dir=in action=allow protocol=UDP localport=11111 remoteip=192.168.10.1 program="C:\Users\[YOUR_USER]\miniconda3\envs\env_drone\python.exe"
 ```
 
-A battery percentage means your laptop and drone are talking. Then:
+Each prints `Ok.` What the parts mean:
+
+| Part | Meaning |
+|---|---|
+| `dir=in action=allow` | Let incoming data through |
+| `protocol=UDP localport=8890` / `11111` | Only the two "doors" the Tello sends to: 8890 telemetry, 11111 video |
+| `remoteip=192.168.10.1` | Only from the drone's fixed address on its own network |
+| `program="...env_drone\python.exe"` | Only for this project's Python, not for any other program |
+
+Without these rules, takeoff still works (commands go *out* from the laptop), but nothing comes back: no battery reading, no video, and the policy would have no inputs.
+
+**4 — Switch the rules on only for drone sessions.** The rules start switched on. In an administrator Command Prompt:
+
+```bat
+:: after every drone session
+netsh advfirewall firewall set rule name="Tello telemetry" new enable=no
+netsh advfirewall firewall set rule name="Tello video" new enable=no
+
+:: before every drone session
+netsh advfirewall firewall set rule name="Tello telemetry" new enable=yes
+netsh advfirewall firewall set rule name="Tello video" new enable=yes
+```
+
+Lines starting with `::` are comments. Each command prints `Updated 1 rule(s). Ok.`
+
+**5 — If Windows asks whether to allow Python on networks, click Cancel.** The pop-up appears when a program first listens for incoming data. With the rules from point 3 it should not appear. If you click **Allow**, Python is opened on every port of every Public network, wider than needed. If the pop-up appeared **before** you created the rules and you clicked Cancel, Windows created a rule that *blocks* Python, and block rules override allow rules: the symptom is `Did not receive a state packet from the Tello`. To remove it: Windows key + R → `wf.msc` → **Inbound Rules** → sort by **Name** → for each `python` / `python.exe` entry with a **red circle**, check **Properties → Programs and Services** shows your `env_drone` path, then right-click → **Delete**.
+
+**6 — Network habits for every session.**
+
+| Habit | Why |
+|---|---|
+| **One network at a time.** Joining the drone's Wi-Fi disconnects your laptop from any other Wi-Fi. Also unplug any network cable, don't plug your phone in by USB for internet (USB tethering), and keep Windows' Mobile Hotspot off | The laptop is then never on the drone's network and another network at once, so nothing on the drone's network can reach your home network through it |
+| **No internet needed while flying.** Indoors or outdoors (for example on your phone's 5G), do installs and downloads before or after a session, never while connected to the drone | The drone's network has no internet, and the laptop should not do anything sensitive while on it |
+| **Charge the drone from a wall charger**, not the laptop's USB port | No cable connects the drone to the laptop |
+| **Keep the drone switched off when not in use** | It drains its battery and warms up while switched on, even on the table |
+
+**What risk remains:** someone would have to get onto the drone's password-protected network (or tamper with the drone itself) *and* exploit a flaw in the library that decodes the video, while a drone script is running. That is a targeted attack, implausible against a toy drone; keeping Windows and your Python packages up to date shrinks it further.
+
+> **Flying outdoors.** Indoors in a private space is the least regulated situation. Outdoors in Canada, drone operation falls under Transport Canada rules, and deliberately flying one aircraft toward another is not routine. The Tello weighs about 80 g, in the lightest category, but rules still apply (for example, where you may fly). Check current requirements before flying outdoors at all.
+
+### Step 3 — Connect the laptop to the drone and put a password on its network
+
+> **Environment:** `env_drone` (Anaconda Prompt) — 🔌 drone switched on, on a table. Firewall rules switched on (Step 2, point 4).
+
+The Tello broadcasts its own Wi-Fi network, named `TELLO-` plus six characters, with **no password**: anyone nearby could join it and send flight commands. This step connects your laptop, confirms the two can talk, then sets a password. A first script, `hello_drone.py`, reads the battery and the drone's heading.
+
+**1 — Create the first script.**
+
+*File to CREATE (new, empty file):* `C:\projects\drone_pursuit\drone_pursuit\scripts\tello\hello_drone.py`
+
+```python
+# ── FILE: C:\projects\drone_pursuit\drone_pursuit\scripts\tello\hello_drone.py
+# ── NEW file — the whole content. Environment: env_drone. Nothing spins.
+from djitellopy import Tello
+
+drone = Tello()
+drone.connect()                      # sends "command": puts the drone in SDK mode
+print(f"battery : {drone.get_battery()} %")
+print(f"yaw now : {drone.get_yaw()} deg (power the drone on facing the way it will fly: this should be near 0)")
+```
+
+**2 — Switch the drone on where it will take off, facing the way it will fly.** One short press of the power button; wait about 10 s until the light blinks. The drone counts its heading (yaw) from the direction it faces at power-on, and later measurements need that starting direction to be the takeoff direction. Make this a habit for every session.
+
+**3 — Join its network and mark it Public.**
+- Wi-Fi icon (bottom right) → **TELLO-XXXXXX** → untick **"Connect automatically"** → **Connect**. Windows shows **"No internet, open"**: expected, the drone's network has no internet and no password yet.
+- Windows key + I → **Network & internet** → **Wi-Fi** → **TELLO-XXXXXX properties** → **Network profile type: Public network**. Public turns off file and printer sharing on this network.
+- Windows Security → Firewall & network protection should now show **"Public network (active)"** with the firewall on.
+
+**4 — Prove the link.**
+
+*Run from:* `C:\projects\drone_pursuit\drone_pursuit\scripts\tello`
+```bat
+conda activate env_drone
+cd C:\projects\drone_pursuit\drone_pursuit\scripts\tello
+python hello_drone.py
+```
+
+Expected output:
+
+```
+[INFO] tello.py - 462 - Response command: 'ok'
+battery : 61 %
+yaw now : 0 deg (power the drone on facing the way it will fly: this should be near 0)
+```
+
+A battery percentage means telemetry reaches your laptop through the firewall rules. `Did not receive a state packet from the Tello` means it does not: see Step 2, point 5.
+
+**5 — Set the password.** Keep the network's name as it is and choose a password of **8 or more letters and numbers, no spaces or symbols**. Write it on paper. Replace both values below with yours:
+
+```bat
+python -c "from djitellopy import Tello; d=Tello(); d.connect(); d.send_control_command('wifi TELLO-XXXXXX YourPassword123')"
+```
+
+Expected last line: `Response wifi TELLO-XXXXXX YourPassword123: 'OK,drone will reboot in 3s'`. A timeout or error right after it is harmless: the drone restarts its network before it can reply. (A line like `'utf-8' codec can't decode byte 0xcc` is the drone's garbled first reply; djitellopy retries on its own.)
+
+**6 — Reconnect with the password.** Windows remembers the network as open, so it must forget it first:
+- Wait 30 s. Wi-Fi icon → right-click **TELLO-XXXXXX** → **Forget**.
+- Click it again — it now shows a **lock** — untick **"Connect automatically"** → **Connect** → enter the password.
+- Set it to **Public** again, as in point 3: forgetting the network erased that setting.
+- Run `python hello_drone.py` again: the battery must print.
+
+**If the password is lost or refused:** with the drone on, hold its power button for 5 seconds. This resets the network to its factory name with no password; then repeat points 3–6.
+
+**7 — End the session.** Switch the drone off, reconnect to your normal network, and switch the firewall rules off (Step 2, point 4).
+
+### Step 4 — Fly under program control
+
+> **Environment:** `env_drone`
 
 ```python
 # takeoff_test.py
