@@ -1412,44 +1412,165 @@ Here `pitch_sign: -1` means this Tello's pitch reading goes **down** when the no
 > 2. The emergency stop (`x` + Enter) cut the motors
 > 3. `data\tello\calibration.json` contains `pitch_sign`, `roll_sign` and `yaw_right_sign`
 
-### Step 5 — MEASUREMENT 2: how late is the video?
+### Step 5 — See through the drone's camera and measure how late the video is
 
-> **Environment:** `env_drone`
+> **Environment:** `env_drone` (Anaconda Prompt) — 🔌 drone switched on, **not flying**. Firewall rules switched on (Step 2, point 4).
 
-Measures how long a camera frame takes to reach your laptop, using a stopwatch on screen. Chapter 3.1 trains the policy on readings delayed by exactly this much, because a policy trained on instant readings oscillates on real hardware.
+Step 4 showed that the laptop can fly the drone. This step shows what the drone sees. A picture reaches the laptop a fraction of a second after the camera took it, so whoever steers by it always sees the past. This lateness is called **latency** (from Latin *latere*, "to lie hidden"). You measure it by filming a running stopwatch: the screen then shows the real time and, in the video, a slightly older time. The policy trains with this delay built in (3.1 Part D), because a policy trained on instant pictures reacts to where the target *was* and overshoots.
+
+> ⚠️ **The Tello switches itself off if it sits still for a few minutes.** It has no fan and cools itself with the air from its propellers, so it overheats on a table. Its Wi-Fi disappears with it, which looks like a lost connection. Have everything ready before you switch it on, point a small fan at it or hold it in the air, and let it cool down if it switches off.
+
+**A — Look through the camera.**
+
+*File to CREATE (new, empty file):* `C:\projects\drone_pursuit\drone_pursuit\scripts\tello\see_camera.py`
 
 ```python
-# see_camera.py
-import cv2
+# ── FILE: C:\projects\drone_pursuit\drone_pursuit\scripts\tello\see_camera.py
+# ── NEW file — the whole content, nothing to insert into.
+# ── Environment: env_drone · Tello powered on, NOT flying
+# ── Writes (wall test only): C:\projects\drone_pursuit\drone_pursuit\data\tello\calibration.json
+#    keys: cam_focal_mm, by_offset
+#
+# Shows the Tello's live video, resized to 640 x 480 exactly as the detector will see it, with a
+# cross at the image centre. Used twice in 1.4:
+#   Step 5  colour check, frame size and video delay (stopwatch)
+#   Step 7  wall test: click three tape marks → lens focal length and camera tilt
+# Keys: q = quit · r = clear clicks · s = save the wall-test result
+
+import argparse, json, time
+from pathlib import Path
+import cv2, numpy as np
 from djitellopy import Tello
+
+CALIB = Path(__file__).resolve().parents[2] / "data" / "tello" / "calibration.json"
+W, H = 640, 480              # every frame is resized to this, as in training (3.1 Part E)
+APERTURE_MM = 20.955         # the simulated camera's sensor width (cam_aperture_mm in 3.1 Part E)
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--wall_distance", type=float, default=1.00, help="lens to wall, metres")
+parser.add_argument("--mark_offset", type=float, default=0.40,
+                    help="distance of the LEFT and RIGHT marks from the CENTRE mark, metres")
+args = parser.parse_args()
+
+clicks = []                  # (x, y) in the 640 x 480 picture
+
+
+def on_click(event, x, y, flags, param):
+    if event == cv2.EVENT_LBUTTONDOWN and len(clicks) < 3:
+        clicks.append((x, y))
+        print(f"click {len(clicks)}: x={x} y={y}")
+
+
+def wall_result():
+    """Centre mark, then left mark, then right mark → focal length and tilt offset."""
+    (xc, yc), (xl, _), (xr, _) = clicks
+    f_px = abs(xr - xl) * args.wall_distance / (2 * args.mark_offset)   # pixels, in the 640-wide picture
+    focal_mm = f_px * APERTURE_MM / W                                    # same units as cam_focal_mm
+    by_offset = (yc - H / 2) / (H / 2)      # where a target at lens height appears: 0 = centre, − = above
+    bx_centre = (xc - W / 2) / (W / 2)      # only to check the drone faces the wall squarely
+    hfov = 2 * np.degrees(np.arctan(W / 2 / f_px))
+    return focal_mm, by_offset, bx_centre, hfov
+
 
 drone = Tello()
 drone.connect()
 drone.streamon()
-reader = drone.get_frame_read()      # background thread, keeps only the NEWEST frame
+reader = drone.get_frame_read()             # background thread, keeps only the NEWEST frame
+
+cv2.namedWindow("tello")
+cv2.setMouseCallback("tello", on_click)
+last, new_frames, t_count = None, 0, time.time()
+shape_printed = False
 
 while True:
-    frame = reader.frame
-    if frame is not None:
-        cv2.imshow("drone camera", frame)
-    if cv2.waitKey(1) & 0xFF == ord("q"):
+    frame = reader.frame                    # djitellopy 2.5: colour order RGB, 720 x 960 once streaming
+    if frame is not last:
+        new_frames += 1
+        last = frame
+    if frame.shape[0] == 720 and not shape_printed:
+        print(f"frame shape from the drone: {frame.shape}  (expected (720, 960, 3) = 4:3)")
+        shape_printed = True
+
+    view = cv2.cvtColor(cv2.resize(frame, (W, H)), cv2.COLOR_RGB2BGR)   # OpenCV windows expect BGR
+    cv2.line(view, (W // 2 - 15, H // 2), (W // 2 + 15, H // 2), (0, 255, 255), 1)
+    cv2.line(view, (W // 2, H // 2 - 15), (W // 2, H // 2 + 15), (0, 255, 255), 1)
+    for i, (x, y) in enumerate(clicks):
+        cv2.circle(view, (x, y), 4, (0, 0, 255), -1)
+        cv2.putText(view, "CLR"[i], (x + 6, y - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
+    if len(clicks) == 3:
+        focal_mm, by_off, bx_c, hfov = wall_result()
+        cv2.putText(view, f"focal {focal_mm:.1f} mm | horizontal view {hfov:.0f} deg | tilt offset {by_off:+.3f}",
+                    (10, H - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+    cv2.imshow("tello", view)
+
+    if time.time() - t_count >= 5:
+        print(f"new video frames per second: {new_frames / (time.time() - t_count):.1f}")
+        new_frames, t_count = 0, time.time()
+
+    key = cv2.waitKey(1) & 0xFF
+    if key == ord("q"):
         break
+    if key == ord("r"):
+        clicks.clear()
+    if key == ord("s") and len(clicks) == 3:
+        focal_mm, by_off, bx_c, hfov = wall_result()
+        if abs(bx_c) > 0.05:
+            print(f"centre mark is {bx_c:+.2f} off the vertical centre line: turn the drone to face the wall squarely and redo")
+            continue
+        CALIB.parent.mkdir(parents=True, exist_ok=True)
+        calib = json.loads(CALIB.read_text()) if CALIB.exists() else {}
+        calib.update({"cam_focal_mm": round(focal_mm, 2), "by_offset": round(by_off, 3)})
+        CALIB.write_text(json.dumps(calib, indent=2))
+        print(f"saved cam_focal_mm={focal_mm:.2f} (horizontal view {hfov:.0f} deg), by_offset={by_off:+.3f} → {CALIB}")
+
 drone.streamoff()
 cv2.destroyAllWindows()
 ```
 
-**`get_frame_read()` is the line that matters.** It discards old frames and keeps only the latest. Reading frames sequentially from a queue builds a backlog and your delay grows without limit — that is the cause of the one-second lags people report.
+*Run from:* `C:\projects\drone_pursuit\drone_pursuit\scripts\tello`
+```bat
+conda activate env_drone
+cd C:\projects\drone_pursuit\drone_pursuit\scripts\tello
+python see_camera.py
+```
 
-**Measure it with a stopwatch:**
+A live video window opens, with a small yellow cross in the middle. The camera is at the drone's **rounded end**. Check three things:
 
-1. Open a millisecond stopwatch on screen.
-2. Point the drone's camera at it.
-3. Put the video window beside the stopwatch on the same screen.
-4. Screenshot both. The difference between the two visible times is your delay.
+| Check | Expected | Why it matters |
+|---|---|---|
+| Hold something red in front of the camera | It looks red | If it looks blue, red and blue are swapped and the detector sees colours it never trained on: reinstall `djitellopy` 2.5.0 (Step 1) |
+| `frame shape from the drone` | `(720, 960, 3)` | Same 4:3 shape as the training pictures (3.1 Part E) |
+| `new video frames per second` | About 30 | Far fewer means a weak Wi-Fi link: move closer to the drone |
 
-Take **ten samples**; record minimum, mean and maximum. Published measurements for this drone give 99–219 ms with a mean near 175 ms, and an independent study found 80–120 ms — the spread between studies of identical hardware is exactly why you measure your own.
+The script always shows the **newest** picture and drops older ones. Reading every picture in order would build a queue, and the video would fall further and further behind.
 
-**Anything near a second means your buffering is wrong**, not your drone.
+**B — Measure the delay.**
+
+1. Open the Windows **Clock** app → **Stopwatch** and start it. It works offline, which matters because the drone's network has no internet.
+2. Run `python see_camera.py` and place the video window **beside** the stopwatch.
+3. Point the camera at the stopwatch from about 30 cm, until its digits are readable in the video.
+4. Press **Windows key + Print Screen** ten times, a few seconds apart. The pictures are saved in `Pictures\Screenshots`.
+5. Click the video window, press `q`, and switch the drone off.
+6. For each screenshot: delay = real stopwatch − stopwatch in the video.
+
+If two digits are smeared together, the camera caught the stopwatch changing. Use the later digit, or skip that screenshot.
+
+**Our results (12 screenshots):**
+
+| | Delay |
+|---|---|
+| Shortest | about 0.15 s |
+| Average | about 0.17 s |
+| Longest | about 0.20 s |
+
+Write down your shortest and longest delay; Step 9 uses both. A delay close to one second means pictures are queuing, not that your drone is slow.
+
+**End the session:** switch the drone off, reconnect to your normal network, and switch the firewall rules off (Step 2, point 4).
+
+> ✅ **Checkpoint 1.4 Step 5**
+> 1. The live video opens and red looks red
+> 2. The frame shape is `(720, 960, 3)`, at about 30 pictures per second
+> 3. You wrote down your shortest and longest video delay
 
 ### Step 6 — MEASUREMENT 3: how fast can you command it?
 
