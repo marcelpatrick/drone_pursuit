@@ -1546,9 +1546,22 @@ The script always shows the **newest** picture and drops older ones. Reading eve
 
 **B — Measure the delay.**
 
+**The setup:** both windows are open side by side on your laptop, *and* the drone's camera points at that same laptop screen.
+
+```
+   LAPTOP SCREEN
+   ┌──────────────┬──────────────┐
+   │  Stopwatch   │ Drone video  │
+   │  12.48       │  12.31       │  ← the video shows the stopwatch, slightly late
+   └──────────────┴──────────────┘
+                  ▲
+                  │ about 30 cm
+            drone's camera
+```
+
 1. Open the Windows **Clock** app → **Stopwatch** and start it. It works offline, which matters because the drone's network has no internet.
-2. Run `python see_camera.py` and place the video window **beside** the stopwatch.
-3. Point the camera at the stopwatch from about 30 cm, until its digits are readable in the video.
+2. Run `python see_camera.py`. On the laptop screen, place the video window **beside** the stopwatch window, so you can see both at once.
+3. Point the drone's camera **at the laptop screen**, aiming at the stopwatch window from about 30 cm, until its digits are readable in the video window. The video also shows itself, repeated smaller and smaller: that is normal.
 4. Press **Windows key + Print Screen** ten times, a few seconds apart. The pictures are saved in `Pictures\Screenshots`.
 5. Click the video window, press `q`, and switch the drone off.
 6. For each screenshot: delay = real stopwatch − stopwatch in the video.
